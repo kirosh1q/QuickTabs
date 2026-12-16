@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Отчёт агента-критика QuickTabs",
+  "type": "object",
+  "required": ["agent", "target", "createdAt", "scope", "findings", "limitations"],
+  "additionalProperties": false,
+  "properties": {
+    "agent": { "type": "object", "required": ["name", "promptVersion"], "properties": { "name": { "type": "string" }, "promptVersion": { "type": "string" }, "model": { "type": "string" } } },
+    "target": { "type": "object", "required": ["project", "version"], "properties": { "project": { "type": "string" }, "version": { "type": "string" } } },
+    "createdAt": { "type": "string", "description": "Дата в формате ГГГГ-ММ-ДД" },
+    "scope": { "type": "array", "items": { "type": "string" }, "description": "Файлы, которые агент реально прочитал" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "severity", "category", "file", "line", "evidence", "explanation", "recommendation", "confidence"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^C-\\d{2}$" },
+          "title": { "type": "string", "maxLength": 120 },
+          "severity": { "enum": ["high", "medium", "low", "info"] },
+          "category": { "enum": ["security", "correctness", "robustness", "tests", "maintainability", "docs", "licensing"] },
+          "file": { "type": "string", "description": "Путь от корня проекта" },
+          "line": { "type": "integer", "minimum": 1 },
+          "evidence": { "type": "string", "maxLength": 240, "description": "Дословная цитата кода из строк line-2…line+2" },
+          "explanation": { "type": "string" },
+          "recommendation": { "type": "string" },
+          "confidence": { "enum": ["high", "medium", "low"] },
+          "triage": { "type": "object", "description": "Заполняет человек, не агент", "properties": { "decision": { "enum": ["accepted", "rejected", "deferred"] }, "note": { "type": "string" } } }
+        }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" }, "description": "Что агент не смог проверить" }
+  }
+}

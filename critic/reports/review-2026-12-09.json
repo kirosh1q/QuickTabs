@@ -1,0 +1,347 @@
+{
+  "agent": {
+    "name": "critic",
+    "promptVersion": "1.0",
+    "model": "Claude (Anthropic), диалог в claude.ai"
+  },
+  "target": {
+    "project": "QuickTabs",
+    "version": "1.3.0"
+  },
+  "createdAt": "2026-12-09",
+  "scope": [
+    "electron/main.ts",
+    "electron/preload.ts",
+    "src/core/netGuard.ts",
+    "src/core/siteMeta.ts",
+    "src/core/htmlMeta.ts",
+    "src/shared/model.ts",
+    "src/shared/availability.ts",
+    "src/shared/bridge.ts",
+    "src/renderer/App.tsx",
+    "src/renderer/icons.ts",
+    "src/renderer/SiteIcon.tsx",
+    "src/renderer/useAppData.ts",
+    "src/renderer/useAvailability.ts",
+    "src/renderer/dataStore.ts",
+    "src/renderer/url.ts",
+    "src/renderer/api.ts",
+    "scripts/security-scan.mjs",
+    "vite.config.ts",
+    "package.json",
+    "SECURITY.md",
+    "README.md"
+  ],
+  "findings": [
+    {
+      "id": "C-01",
+      "title": "Регулярное выражение для комментариев работает за квадратичное время",
+      "severity": "high",
+      "category": "security",
+      "file": "src/core/htmlMeta.ts",
+      "line": 64,
+      "evidence": "const noComments = html.replace(/<!--[\\s\\S]*?-->/g, \"\");",
+      "explanation": "Для каждого «<!--» без закрывающего «-->» движок просматривает остаток страницы до конца, то есть O(n²). Страница читается до 1 МБ (maxBytes), а разбор идёт в главном процессе Electron: враждебный сайт может заморозить приложение. Такие же шаблоны с откатами есть для <title> и <link|meta>. Размер, при котором это становится заметно, нужно измерить.",
+      "recommendation": "Вырезать комментарии одним проходом через indexOf, искать теги без регулярных выражений с откатами, добавить тест на 1 МБ «злых» данных с пределом по времени.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "accepted",
+        "note": "Подтверждено замером: 256 КБ за 3985 мс. Исправлено: разбор за один проход, тест A-01."
+      }
+    },
+    {
+      "id": "C-02",
+      "title": "Проверка «своей» страницы по началу строки",
+      "severity": "medium",
+      "category": "security",
+      "file": "electron/main.ts",
+      "line": 104,
+      "evidence": "const isOwnUrl = (url: string) => (DEV_URL ? url.startsWith(DEV_URL) : url.startsWith(\"file://\"));",
+      "explanation": "В режиме разработки адрес вида http://127.0.0.1:5173@evil.example/ начинается как адрес dev-сервера, но ведёт на другой хост. В собранной версии своей считается любая ссылка file://, в том числе на произвольный файл на диске, а у такого окна есть мост preload.",
+      "recommendation": "Сравнивать разобранный адрес: origin для dev-сервера и префикс папки dist для file://. Вынести логику в чистую функцию и покрыть тестами.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Подтверждено на примере http://127.0.0.1:5173@evil.example/. Исправлено: src/shared/ownUrl.ts, тест A-02."
+      }
+    },
+    {
+      "id": "C-03",
+      "title": "Проверка доступности следует за редиректами",
+      "severity": "medium",
+      "category": "security",
+      "file": "src/shared/availability.ts",
+      "line": 38,
+      "evidence": "redirect: \"follow\",",
+      "explanation": "Публичный сайт из закладок может ответить редиректом на адрес во внутренней сети (например роутера), и приложение сделает на него запрос без участия пользователя. Проверка запускается автоматически при открытии папки, возврате в окно и раз в минуту.",
+      "recommendation": "Использовать redirect: \"manual\": сам ответ-перенаправление уже означает, что сайт отвечает. Добавить тест с двумя локальными серверами.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "deferred",
+        "note": "Подтверждено: через redirect follow запрос уходит на внутренний адрес. Попытка redirect manual не работает в Chromium (все сайты с редиректом стали бы красными), откатено. Принятый риск, записан в SECURITY.md."
+      }
+    },
+    {
+      "id": "C-04",
+      "title": "Нет предела числа закладок и размера сохраняемых данных",
+      "severity": "medium",
+      "category": "robustness",
+      "file": "src/shared/model.ts",
+      "line": 136,
+      "evidence": "for (const b of rawBookmarks) {",
+      "explanation": "normalizeData ограничивает каждое поле, но не число закладок и папок, а обработчик data:save не ограничивает итоговый размер. Лимит 25 МБ действует только на импорт и экспорт, поэтому сохранённые данные могут оказаться больше, чем приложение способно экспортировать.",
+      "recommendation": "Ввести MAX_BOOKMARKS, MAX_FOLDERS и MAX_DATA_BYTES; в data:save отклонять слишком большие данные до записи.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "accepted",
+        "note": "Подтверждено: 200 закладок с картинками дали 57 МБ при лимите экспорта 25 МБ. Исправлено: пределы и проверка размера, тест A-03."
+      }
+    },
+    {
+      "id": "C-05",
+      "title": "В списке запрещённых IPv6-диапазонов нет форм со «спрятанным» IPv4",
+      "severity": "low",
+      "category": "security",
+      "file": "src/core/netGuard.ts",
+      "line": 33,
+      "evidence": "[\"2001:db8::\", 32], [\"fc00::\", 7], [\"fe80::\", 10], [\"ff00::\", 8],",
+      "explanation": "Адреса вида ::127.0.0.1, 2002:7f00:1:: (6to4), Teredo и fec0::/10 не входят в список, а isPublicAddress считает их публичными. Практически маршрутизируются они редко, но это обход защиты от SSRF «в глубину».",
+      "recommendation": "Добавить ::/96, 2002::/16, 2001::/32 и fec0::/10, проверить тестом на каждую форму.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "accepted",
+        "note": "Подтверждено: 7 форм адреса проходили как публичные. Исправлено, тест A-04."
+      }
+    },
+    {
+      "id": "C-06",
+      "title": "Переменные окружения отключают защиту в собранной версии",
+      "severity": "low",
+      "category": "security",
+      "file": "electron/main.ts",
+      "line": 10,
+      "evidence": "const ALLOW_PRIVATE = process.env.QUICKTABS_ALLOW_PRIVATE === \"1\";",
+      "explanation": "Тестовые переменные импорта и экспорта отключаются в собранной версии (app.isPackaged), а QUICKTABS_ALLOW_PRIVATE и QUICKTABS_USER_DATA нет. Для этого нужен доступ к окружению пользователя, то есть риск низкий, но подход непоследователен.",
+      "recommendation": "Либо ограничить эти переменные режимом разработки, либо явно описать их в SECURITY.md как осознанную возможность.",
+      "confidence": "high",
+      "triage": {
+        "decision": "deferred",
+        "note": "Задокументированная возможность для отладки; для её использования нужен доступ к окружению пользователя."
+      }
+    },
+    {
+      "id": "C-07",
+      "title": "Вызовы моста экспорта и импорта без обработки ошибок",
+      "severity": "low",
+      "category": "robustness",
+      "file": "src/renderer/App.tsx",
+      "line": 156,
+      "evidence": "const r = await bridge.exportData(JSON.stringify(data, null, 2));",
+      "explanation": "Если главный процесс отклонит вызов (ошибка IPC, неизвестное окно), промис завершится исключением: пользователь не увидит сообщения, а в консоли появится необработанная ошибка. То же в importFromApp.",
+      "recommendation": "Обернуть вызовы в try/catch и показывать say(...) с понятным текстом.",
+      "confidence": "high",
+      "triage": {
+        "decision": "deferred",
+        "note": "Правка интерфейса: следующий шаг после защиты, не влияет на безопасность."
+      }
+    },
+    {
+      "id": "C-08",
+      "title": "Добавление ссылки не проверяет дубликаты",
+      "severity": "low",
+      "category": "correctness",
+      "file": "src/renderer/App.tsx",
+      "line": 133,
+      "evidence": "update((d) => ({ ...d, bookmarks: [bookmark, ...d.bookmarks] }));",
+      "explanation": "При импорте дубли по паре «папка + ссылка» пропускаются (mergeData), а при ручном добавлении нет: одну ссылку можно добавить несколько раз.",
+      "recommendation": "Перед добавлением проверять, есть ли такая ссылка в текущей папке, и предлагать открыть существующую карточку.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "deferred",
+        "note": "Решение по поведению (предупреждать или разрешать дубли) остаётся за автором."
+      }
+    },
+    {
+      "id": "C-09",
+      "title": "Логика слияния при импорте продублирована",
+      "severity": "low",
+      "category": "maintainability",
+      "file": "src/renderer/App.tsx",
+      "line": 171,
+      "evidence": "const { data: merged, added } = mergeData(data, incoming);",
+      "explanation": "Функции mergeIncoming и importData выполняют одни и те же шаги (normalizeData, mergeData, update, сообщение). Правка в одном месте легко забывается во втором.",
+      "recommendation": "importData должна читать файл и вызывать mergeIncoming.",
+      "confidence": "high",
+      "triage": {
+        "decision": "deferred",
+        "note": "Рефакторинг интерфейса без проверки в запущенном приложении не делался."
+      }
+    },
+    {
+      "id": "C-10",
+      "title": "Два одинаковых файла fetchSiteMeta.v1.ts",
+      "severity": "low",
+      "category": "maintainability",
+      "file": "src/fetchSiteMeta.v1.ts",
+      "line": 2,
+      "evidence": "export interface SiteMeta {",
+      "explanation": "src/fetchSiteMeta.v1.ts и src/legacy/fetchSiteMeta.v1.ts совпадают побайтно; на них ссылаются audit.v1.ts и audit.compare.ts по разным путям.",
+      "recommendation": "Оставить одну копию в src/legacy/ и поправить импорт.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Исправлено: оставлена копия в src/legacy."
+      }
+    },
+    {
+      "id": "C-11",
+      "title": "Скрипт test перечисляет файлы тестов вручную",
+      "severity": "low",
+      "category": "tests",
+      "file": "package.json",
+      "line": 18,
+      "evidence": "\"test\": \"tsx --test test/siteMeta.test.ts test/url.test.ts test/model.test.ts test/availability.test.ts\",",
+      "explanation": "Новый файл test/*.test.ts не будет запущен, пока его не добавят в скрипт; тест, который не запускается, создаёт ложное чувство защиты.",
+      "recommendation": "Использовать шаблон test/*.test.ts.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Исправлено: скрипт test использует шаблон test/*.test.ts."
+      }
+    },
+    {
+      "id": "C-12",
+      "title": "Логика обработчиков главного процесса не покрыта автотестами",
+      "severity": "medium",
+      "category": "tests",
+      "file": "electron/main.ts",
+      "line": 278,
+      "evidence": "ipcMain.handle(\"data:import\", async (e): Promise<ExchangeResult<{ raw: unknown }>> => {",
+      "explanation": "Тесты покрывают src/core и src/shared, но проверки в electron/main.ts (проверка отправителя, лимиты, импорт, экспорт, isOwnUrl) выполнялись вручную в запущенном Electron. Регрессия в них не будет замечена командой npm test.",
+      "recommendation": "Выносить решающую логику в чистые функции (как sameFolder) и тестировать их; обработчики оставить тонкими.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Частично: логика проверки адреса вынесена в чистую функцию и покрыта тестами; сами обработчики IPC по-прежнему проверяются вручную."
+      }
+    },
+    {
+      "id": "C-13",
+      "title": "Сканер проверяет наличие обработчика, а не строгость условия",
+      "severity": "info",
+      "category": "security",
+      "file": "scripts/security-scan.mjs",
+      "line": 67,
+      "evidence": "[/will-navigate/, \"переходы на чужие адреса блокируются\"],",
+      "explanation": "Проверка проходит, если в main.ts встречается слово will-navigate, даже когда условие внутри пропускает любой file://. Зелёный результат создаёт ложную уверенность.",
+      "recommendation": "Добавить правила, запрещающие известные плохие приёмы (startsWith по DEV_URL и «file://»), и проверку redirect: \"manual\".",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Исправлено: добавлены правила против известных плохих приёмов."
+      }
+    },
+    {
+      "id": "C-14",
+      "title": "SECURITY.md: «нет сторонних библиотек» неточно",
+      "severity": "low",
+      "category": "licensing",
+      "file": "SECURITY.md",
+      "line": 11,
+      "evidence": "- В упакованной программе нет сторонних библиотек: только собственный код (25 файлов, 664 КБ).",
+      "explanation": "React и React DOM (MIT) вшиты в dist/assets, шрифты Inter (OFL-1.1) лежат рядом, а сама программа работает на Electron и Chromium. Все пакеты в package.json перечислены как devDependencies, из-за чего сканер тоже говорит «runtime-зависимостей нет». Лицензии требуют сохранять уведомления об авторстве.",
+      "recommendation": "Исправить формулировку, добавить THIRD-PARTY-NOTICES.md и включить его в сборку.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Исправлено: SECURITY.md, THIRD-PARTY-NOTICES.md, сообщение сканера."
+      }
+    },
+    {
+      "id": "C-15",
+      "title": "SECURITY.md: «только к этим сайтам и Google» неточно",
+      "severity": "low",
+      "category": "docs",
+      "file": "SECURITY.md",
+      "line": 9,
+      "evidence": "- С ссылками обращается только к этим сайтам, а за их значками к сервису Google (ему уходит только домен сайта).",
+      "explanation": "Адреса иконок берутся из HTML сайта (iconChain добавляет b.icons) и могут находиться на сторонних доменах, например на CDN. Приложение обратится и к ним. Проверка трафика проводилась на локальных сайтах, где иконки были на том же адресе.",
+      "recommendation": "Описать это в документе: к иконочным доменам, указанным самим сайтом, запрос тоже уходит.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Исправлено: SECURITY.md описывает иконки с доменов, указанных самим сайтом."
+      }
+    },
+    {
+      "id": "C-16",
+      "title": "README требует правки .gitignore, но она не сделана",
+      "severity": "info",
+      "category": "maintainability",
+      "file": "README.md",
+      "line": 27,
+      "evidence": "В `.gitignore` добавьте: `dist`, `dist-electron`, `release`.",
+      "explanation": "В .gitignore нет dist, dist-electron и release, поэтому результаты сборки (включая карты кода) легко попадают в репозиторий. Лишний файл .DS_Store лежит в проекте.",
+      "recommendation": "Добавить эти пути в .gitignore и убрать .DS_Store.",
+      "confidence": "high",
+      "triage": {
+        "decision": "accepted",
+        "note": "Исправлено: .gitignore, удалён .DS_Store."
+      }
+    },
+    {
+      "id": "C-17",
+      "title": "CSP разрешает запросы и картинки на любые http(s)-адреса",
+      "severity": "info",
+      "category": "security",
+      "file": "vite.config.ts",
+      "line": 64,
+      "evidence": "\"connect-src http: https:\",",
+      "explanation": "Это следствие замысла (проверка любых сайтов и иконки с любых доменов), но при XSS политика не помешала бы отправить данные наружу. Защитой остаются sandbox, отсутствие innerHTML и проверка данных.",
+      "recommendation": "Принять как осознанный компромисс и записать в SECURITY.md; script-src при этом остаётся строгим.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "deferred",
+        "note": "Осознанный компромисс замысла; описан в SECURITY.md."
+      }
+    },
+    {
+      "id": "C-18",
+      "title": "В package.json не указана лицензия проекта",
+      "severity": "low",
+      "category": "licensing",
+      "file": "package.json",
+      "line": 5,
+      "evidence": "\"private\": true,",
+      "explanation": "Без поля license права на код по умолчанию остаются за автором: другим людям неясно, можно ли его использовать. Для учебного проекта это решение автора, но его стоит принять осознанно.",
+      "recommendation": "Выбрать лицензию (например MIT) или явно написать, что код не распространяется.",
+      "confidence": "medium",
+      "triage": {
+        "decision": "deferred",
+        "note": "Выбор лицензии проекта остаётся за автором."
+      }
+    },
+    {
+      "id": "C-19",
+      "title": "Ошибка сохранения данных скрывается от пользователя",
+      "severity": "medium",
+      "category": "robustness",
+      "file": "src/renderer/useAppData.ts",
+      "line": 36,
+      "evidence": "void getStore().save(next).catch(() => {});",
+      "explanation": "Если запись на диск не удалась (диск полон, нет прав), интерфейс всё равно показывает новое состояние как сохранённое. В главном процессе в этот момент переменная current уже изменена, так что окно и файл расходятся до перезапуска.",
+      "recommendation": "Показывать уведомление об ошибке сохранения и в data:save обновлять current только после успешной записи.",
+      "confidence": "high",
+      "triage": {
+        "decision": "deferred",
+        "note": "Частично: в главном процессе состояние обновляется только после успешной записи. Уведомление об ошибке в интерфейсе: следующий шаг (правка интерфейса)."
+      }
+    }
+  ],
+  "limitations": [
+    "Не прочитаны BookmarkCard.tsx, Sidebar.tsx, HelpDialog.tsx, Tooltip.tsx, TrayApp.tsx и styles.css: замечания по ним не даются.",
+    "Зависимости не установлены, поэтому typecheck и сборку интерфейса запустить не удалось.",
+    "Electron не запускался: поведение окон и IPC оценено только по коду.",
+    "Замечания с confidence=medium требуют проверки замером или тестом."
+  ]
+}
